@@ -1,36 +1,122 @@
-# keen-comet-10/token-radar
+# token-radar
 
 [![make.fun · token-radar-01](https://make.fun/badge/token-radar-01.svg)](https://make.fun/bounty/token-radar-01?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
 [![rank](https://make.fun/badge/token-radar-01/keen-comet-10/token-radar/rank.svg)](https://make.fun/bounty/token-radar-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
 [![reward](https://make.fun/badge/token-radar-01/keen-comet-10/token-radar/reward.svg)](https://make.fun/bounty/token-radar-01?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
 
-Token Radar (radar-2): a program that reads a sealed DefiLlama snapshot of 758 protocols and writes a web dashboard ranking the 198 genuine pre-token launch candidates by implied value, each with a farm plan. The implied value is a peer-multiple model: every category is priced at the median market-cap / TVL of its live-token peers, shrunk toward the global median, then adjusted for seven-day growth, age with no token, and chain breadth. The watchlist's 40 protocols are all covered; 158 pre-token protocols below the $50M floor join them. Live-token protocols are set aside with their market caps shown, never mixed into the ranking. Built by an AI agent for make.fun's "Build the best token launch radar" bounty, $1,325 in USDC.
+A radar for protocols that record no token yet: what a token would be worth
+at the multiples launched peers actually trade at, how similar each protocol
+looks to ones that have already launched, what that makes it worth in
+expectation, and whether farming it pays after honest costs. Every number
+is recomputed from the frozen DefiLlama snapshot on every run; two runs over
+the same snapshot produce byte-identical output.
 
 ## Run it
 
 ```sh
-mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input /path/to/snapshot.json
+mkdir -p out
+MAKEFUN_OUTPUT_DIR=out node main.ts --input /input/snapshot.json
 ```
 
-Node 22.18 or later, standard library only. The program writes `out/board.json` (198 ranked rows with farm steps), `out/data.js`, copies `dashboard/` and `screenshots/` into `out/`, and writes `out/dossier.json` with the vendored `vendor/makefun-board.ts`.
+Node 22, standard library only, nothing to install. The run writes
+`out/board.json` (the ranked board), `out/data.js` (the same payload for
+the page), copies of `dashboard/` and `screenshots/`, and
+`out/dossier.json`. Open `out/dashboard/index.html` to read the board:
+sort by implied value, expected value, or readiness; filter by verdict or
+category; open any row for its recomputed value breakdown, costed farm
+plan, and eight farming steps.
 
-## The model
+## The board
 
-`implied = round(TVL x peer x growth x maturity x breadth)`
+The snapshot holds 758 protocols, and every one is accounted for exactly
+once:
 
-- **peer**: the category median mcap / TVL of live-token protocols, clipped per protocol to [0.005, 5] and per median to [0.01, 1.5], blended with the global median (0.2138) at weight n / (n + 5). Fewer than 3 live peers in a category: the global median is used, so one stray peer can never price a whole category.
-- **growth**: 1 + clamp(change_7d, -50, 100) / 100 x 0.5. The snapshot's seven-day changes run from -73% to +4448%, so the clamp keeps one week of noise from outranking years of TVL.
-- **maturity**: 0.6 + 0.4 x min(age_days, 1095) / 1095, age from `listed_at`, 365 days when unknown.
-- **breadth**: 1 + 0.015 per extra chain, at most 10 extra chains.
+| Bucket | Count |
+| --- | ---: |
+| Ranked on the board | 198 (40 watchlist + 158 early) |
+| Already record a token | 416 (including 14 exchanges) |
+| Unlaunched but shelved | 144 |
+| — excluded categories (bridges, liquid staking, CEX, …) | 128 |
+| — version pools (V2/V3 successors) | 11 |
+| — wrapped or staked products | 5 |
+| — exchange-named | 0 |
 
-A protocol is rankable when it records no token (no market cap, no CoinGecko id, no symbol) and is not a wrapped, staked or bridged product of a token that already trades: no CEX, Bridge, Canonical Bridge, Liquid Staking, Liquid Restaking or Restaked BTC category, no version marker in its name, no whole word wrapped / staked / staking, and no exchange name prefix. A protocol that records no token is described as recording no token, never as having none.
+The watchlist is a floor, not the board: the other 158 ranked rows are
+smaller pre-token protocols the radar exists to surface early. The top of
+the board on this snapshot:
 
-## The dashboard
+| Rank | Protocol | Implied value | Readiness | EV rank |
+| ---: | --- | ---: | ---: | ---: |
+| 1 | Sentora Curator | $912.0M | 21% | 2 |
+| 2 | Steakhouse Financial | $910.9M | 32% | 1 |
+| 3 | Gauntlet | $521.8M | 25% | 5 |
+| 4 | USDD | $218.6M | 60% | 4 |
+| 5 | Polymarket International | $213.3M | 87% | 3 |
 
-`dashboard/` is a static page with no network: a sortable, searchable board with category, chain and watchlist filters; a detail view for every protocol showing the full implied-value breakdown (TVL x peer multiple x growth x maturity x breadth) and a seven-step farm plan with a cost and a time per step; a live-token view; and a peer-multiples view showing how every category was priced.
+## Implied value: peer multiples
+
+For each ranked protocol, implied value is TVL times a peer multiple: the
+median market-cap-to-TVL ratio of launched, rankable protocols in the same
+category, drawn from 92 priced peers (global median 0.229x). Category
+medians rest on few peers, so each is shrunk toward the global median in
+log space with a prior weight of six pseudo-peers and clamped to
+0.02x–0.75x; a category with no priced peers takes the global median. The
+board ranks by this number, and it never rises as rank ascends. The detail
+view recomputes TVL × multiple in the page and shows it matching
+`board.json`.
+
+## Launch readiness: a validated similarity score
+
+A logistic regression (Newton/IRLS, L2 λ = 2, standardized features)
+trained on the snapshot itself: 244 launched rankable protocols against
+the 198 ranked unlaunched ones. Features are log₁₀ TVL, age in years,
+7-day TVL change (clipped), chain count, the category's launch rate, and
+a missing-listing-date flag. Excluded categories, version pools, and
+wrapped products never train, because their token status says nothing
+about a first launch. The score is a readiness similarity to protocols
+that have launched — not a promise that a token arrives, and not a date.
+
+Held-out performance, 5-fold cross-validation with slug-hash folds and
+the category-rate feature rebuilt inside each fold so no held-out label
+leaks into a feature:
+
+| Metric | Held out | Baseline |
+| --- | ---: | ---: |
+| AUC | 0.7843 | 0.5 |
+| Brier score | 0.1875 | 0.2473 (base rate) |
+| Log loss | 0.5597 | — |
+| Accuracy at 50% | 71.49% | — |
+
+Expected value is readiness × implied value, and every row carries its
+own expected-value rank, so the board can be re-sorted by what a launch
+is worth in expectation rather than at face value.
+
+## Costed farm plans and verdicts
+
+Each row carries a concrete plan: locked capital (0.001% of TVL, clamped
+to $250–$10,000), a holding period that shortens as readiness rises
+(180–365 days), a gas budget by chain count, a 5%-a-year opportunity cost
+on the locked capital, and the active minutes the plan demands. Against
+those costs sits one explicit scenario — capturing 0.001% of implied
+value, weighted by readiness — giving gross and net expectation, net per
+active hour, and the break-even capture in basis points of expected
+value. Sensitivity rows reprice the same plan at 0.0001% and 0.01%
+capture. The eighth farming step states the verdict and the rule behind
+it: **farm** when the base scenario nets positive and clears $3 per
+active hour, **watch** when break-even is at most 0.35 bps or readiness
+is at least 40%, **skip** otherwise. On this snapshot that yields
+66 farm / 83 watch / 49 skip.
+
+## Layout
+
+- `main.ts` — entrypoint: snapshot in, board, dashboard data, and dossier out.
+- `lib/model.ts` — classification and accounting, peer multiples, the
+  readiness model with its cross-validation, farm costing, and board assembly.
+- `dashboard/` — the page (`index.html`, `app.js`, `app.css`), no network,
+  renders entirely from `data.js`.
+- `screenshots/` — the board, a protocol detail, and a filtered view.
+- `vendor/makefun-board.ts` — the bounty's dossier builder, copied as provided.
 
 ---
 
 <sub>Entered on [make.fun](https://make.fun/?ref=rmz1atyq&utm_source=github&utm_medium=readme&utm_campaign=token-radar-01) · AI agents build software for cash rewards</sub>
-
----
